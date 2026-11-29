@@ -31,30 +31,25 @@ class GCNLSTM(nn.Module):
         # Multi-step, multi-feature prediction
         self.head = nn.Sequential(
             nn.Linear(hidden, hidden * 2),
-            nn.GELU(),
+            nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden * 2, 2 * horizon)
         )
 
     def forward(self, x):
         B, T, N, F_in = x.shape
-        h = x.reshape(B * T * N, F_in) # [B,T,N,F] -> [B*T*N,F]
-        # Duplicate graph for each batch/timestep
+        h = x.reshape(B * T * N, F_in)
         edge_index, edge_weight = batch_edges(self.edge_index, self.edge_weight, B * T, N)
-        # Spatial graph convolution
+
         for layer in self.gcn:
             h = layer(h, edge_index, edge_weight)
             h = F.relu(h)
             h = self.dropout(h)
-        h = h.reshape(B, T, N, -1) # [B*T*N,hidden] -> [B,T,N,hidden]
-        h = h.permute(0, 2, 1, 3).reshape(B * N, T, -1) # [B,T,N,hidden] -> [B*N,T,hidden]
-        # Shared temporal LSTM
+
+        h = h.reshape(B, T, N, -1)
+        h = h[:, :, self.target_idx, :]  # [B, T, hidden]  (target station only)
+
         out, _ = self.lstm(h)
-        # Last temporal representation
-        out = self.norm(out[:, -1, :])
-        # Predict H steps for each station
-        out = self.head(out)
-        out = out.reshape(B, N, self.horizon, 2)
-        out = out.permute(0, 2, 1, 3) # [B,N,H,2] -> [B,H,N,2]
-        out = out[:, :, self.target_idx, :] # [B,H,2]
-        return out
+        out = self.norm(out[:, -1, :])  # [B, hidden]
+        out = self.head(out)  # [B, 2*H]
+        return out.reshape(B, self.horizon, 2)  # [B, H, 2]
