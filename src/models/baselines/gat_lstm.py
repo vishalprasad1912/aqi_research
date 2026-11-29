@@ -32,27 +32,25 @@ class GATLSTM(nn.Module):
         # Prediction head
         self.head = nn.Sequential(
             nn.Linear(hidden, hidden * 2),
-            nn.GELU(),
+            nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden * 2, horizon * 2)
         )
+
     def forward(self, x):
         B, T, N, F_in = x.shape
-        h = x.reshape(B * T * N, F_in) # [B,T,N,F] -> [B*T*N,F]
+        h = x.reshape(B * T * N, F_in)
         edge_index, edge_weight = batch_edges(self.edge_index, self.edge_weight, B * T, N)
-        # GAT spatial layers
+
         for layer in self.gat:
             h = layer(h, edge_index, edge_attr=edge_weight.unsqueeze(-1))
-            h = F.elu(h)
+            h = F.relu(h)
             h = self.dropout(h)
-        # Restore temporal and node dimensions
+
         h = h.reshape(B, T, N, -1)
-        h = h.permute(0, 2, 1, 3).reshape(B * N, T, -1) # [B,T,N,H] -> [B*N,T,H]
-        # Shared LSTM
+        h = h[:, :, self.target_idx, :]  # [B, T, hidden]  (target station only)
+
         out, _ = self.lstm(h)
-        out = self.norm(out[:, -1, :])
-        out = self.head(out)
-        out = out.reshape(B, N, self.horizon, 2)
-        out = out.permute(0, 2, 1, 3) # [B,N,H,2] -> [B,H,N,2]
-        out = out[:, :, self.target_idx, :] # [B,H,2]
-        return out
+        out = self.norm(out[:, -1, :])  # [B, hidden]
+        out = self.head(out)  # [B, 2*H]
+        return out.reshape(B, self.horizon, 2)  # [B, H, 2]

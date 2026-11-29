@@ -13,7 +13,7 @@ class LSTMModel(nn.Module):
         self.norm = nn.LayerNorm(hidden)
         self.head = nn.Sequential(
             nn.Linear(hidden, hidden * 2),
-            nn.GELU(),
+            nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden * 2, horizon * 2)
         )

@@ -1,7 +1,6 @@
 .idea/
 data/raw
 .aqi_research.py3.12
-github_commands.md
 commands.bat
 *.pyc
 __pycache__/

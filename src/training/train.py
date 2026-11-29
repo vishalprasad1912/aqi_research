@@ -43,7 +43,7 @@ def make_windows(all_values, T, H, target_idx, model_type, features_idx=[0, 1]):
     # Non-overlapping (rolling) window
     instances = ((len(all_values) - T - H) // H) + 1
     if model_type == "lstm":
-        X = np.stack([all_values[i*H:i*H + T, None, target_idx] for i in range(instances)]) # (instances, T, F)
+        X = np.stack([all_values[i*H:i*H + T, None, target_idx] for i in range(instances)]) # (instances, T, 1, F)
         Y = np.stack([all_values[i*H + T:i*H + T + H, None, target_idx, features_idx] for i in range(instances)])  # (instances, H, 2)
     else:
         X = np.stack([all_values[i*H:i*H + T] for i in range(instances)]) # (instances, T, N, F)
@@ -86,16 +86,15 @@ def run_epoch(model, loader, device, optimizer=None, grad_clip=None, target_idx=
 
     with torch.set_grad_enabled(train):
         for x, y in loader:
-            x, y = x.to(device), y.to(device) # x-> [B, T, N, F], y-> [B, T, N, 2]
+            x, y = x.to(device), y.to(device) # x-> [B, T, N, F], y-> [B, H, N, 2]
 
             if isinstance(model, LSTMModel):
                 x = x.squeeze(2)
                 y = y.squeeze(2)
             else:
                 y = y[:, :, target_idx, :]
-
             batch_pred = model(x)
-            batch_loss = criterion(y, batch_pred)
+            batch_loss = criterion(batch_pred, y)
             if train:
                 optimizer.zero_grad()
                 batch_loss.backward()
@@ -107,14 +106,14 @@ def run_epoch(model, loader, device, optimizer=None, grad_clip=None, target_idx=
     return total_loss / instance_count
 
 @torch.no_grad()
-def predict(model, X, device, y_min=0, y_scale=0, bs=256):
+def predict(model, X, device, bs=256):
     model.eval()
     out = []
     for i in range(0, len(X), bs):
-        if isinstance(model, LSTMModel):
-            X = X.squeeze(2)
+        # if isinstance(model, LSTMModel):
+        #     X = X.squeeze(2)
         out.append(model(X[i:i + bs].to(device)).cpu().numpy())
-    return np.concatenate(out) * y_scale + y_min
+    return np.concatenate(out)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -130,10 +129,12 @@ def main():
     parser.add_argument("--gat_layers", type=int, default=None)
     parser.add_argument("--lstm_layers", type=int, default=None)
     parser.add_argument("--dropout", type=float, default=None)
+    parser.add_argument("--exp_comment", type=str, default=None)
     args = parser.parse_args()
 
     with open(args.config) as f:
         config = yaml.safe_load(f)
+    exp_comment = args.exp_comment
     station = args.station or config["station"]
     T = args.input_steps or config["input_steps"]
     H = args.horizon or config["horizon"]
@@ -207,66 +208,70 @@ def main():
     for p in (checkpoint_dir, best_model_path.parent, RESULTS_DIR / "metrics", RESULTS_DIR / "predictions", RESULTS_DIR / "logs", fig_dir):
         p.mkdir(parents=True, exist_ok=True)
 
-    best_rmse, bad, history, best_epoch, t0 = float("inf"), 0, [], 0, time.time()
+    best_rmse, history, best_epoch, t0 = float("inf"), [], 0, time.time()
     report_val_rmse, report_val_mae, report_val_r2 = 0.0, 0.0, 0.0
 
     for epoch in range(1, epochs + 1):
         train_loss = run_epoch(model, train_dl, device, optimizer, tc["grad_clip"], target_idx=meta["target_idx"])
+        val_loss = run_epoch(model, val_dl, device, target_idx=meta["target_idx"])
         X_val, Y_val = data["val"]
-        X_val = X_val
+        pred = predict(model, X_val, device)
         if args.model == "lstm":
             Y_val = Y_val.squeeze(2)
         else:
             Y_val = Y_val[:, :, meta["target_idx"], :]
-        val_loss = run_epoch(model, val_dl, device, target_idx=meta["target_idx"])
-        pred = predict(model, X_val, device, meta["y_min"], meta["y_scale"])
-        val_metrics = compute_all((Y_val.cpu().numpy() * meta["y_scale"]) + meta["y_min"], pred)
+        # Y_val = Y_val.reshape(-1, 2)
+        # pred = pred.reshape(-1, 2)
+        Y_val_scaled = (Y_val.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
+        pred_val_scaled = (pred * meta["y_scale"]) + meta["y_min"]
+        val_metrics = compute_all(Y_val_scaled, pred_val_scaled)
+
         val_rmse, val_mae, val_r2 = val_metrics["RMSE"], val_metrics["MAE"], val_metrics["R2"]
         history.append({"epoch": epoch, "train_mse_scaled": train_loss, "val_mse_scaled": val_loss,
                         "val_rmse": val_rmse, "val_mae": val_mae})
-        print(f"epoch {epoch:3d} | train MSE (scaled) {train_loss:.3f} | val MSE (scaled) {val_loss:.3f}"
+        print(f"epoch {epoch:3d} | train MSE (scaled) {train_loss:.4f} | val MSE (scaled) {val_loss:.4f}"
               f" | val RMSE {val_rmse:.3f} | val MAE {val_mae:.3f}")
         if val_rmse < best_rmse:
-            best_rmse, best_epoch, bad = val_rmse, epoch, 0
+            best_rmse, best_epoch = val_rmse, epoch
             report_val_rmse, report_val_mae, report_val_r2 = val_rmse, val_mae, val_r2
             torch.save(model.state_dict(), best_model_path)
-        else:
-            bad += 1
-            if bad >= tc["patience"]:
-                print(f"early stopping at epoch {epoch}")
-                break
         torch.save(model.state_dict(), checkpoint_dir / f"{tag}_last.pt")
 
     # test
     model.load_state_dict(torch.load(best_model_path, map_location=device))
     X_test, Y_test = data["test"]
-    X_test = X_test
+    pred = predict(model, X_test, device)
     if args.model == "lstm":
         Y_test = Y_test.squeeze(2)
     else:
         Y_test = Y_test[:, :, meta["target_idx"], :]
+    # Y_test = Y_test.reshape(-1, 2)
+    # pred = pred.reshape(-1, 2)
     Y_test_scaled = (Y_test.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
-    pred = predict(model, X_test, device, meta["y_min"], meta["y_scale"])
-    metrics = {"overall": compute_all(Y_test_scaled, pred),
-               **{f"step_{h + 1}": compute_all(Y_test_scaled[:, h, :], pred[:, h, :]) for h in range(H)},
-               ** {f"target_feature_{t + 1}": compute_all(Y_test_scaled[:, :, t], pred[:, :, t]) for t in range(Y_test_scaled.shape[2])}
+    pred_test_scaled = (pred * meta["y_scale"]) + meta["y_min"]
+    metrics = {"overall": compute_all(Y_test_scaled, pred_test_scaled),
+               **{f"step_{h + 1}": compute_all(Y_test_scaled[:, h, :], pred_test_scaled[:, h, :]) for h in range(H)},
+               ** {f"target_feature_{t + 1}": compute_all(Y_test_scaled[:, :, t], pred_test_scaled[:, :, t]) for t in range(Y_test_scaled.shape[2])}
                }
     print("TEST:", json.dumps(metrics["overall"], indent=2))
 
     df = pd.DataFrame()
     for h in range(Y_test_scaled.shape[1]):
         df[f"PM2.5_Actual_H{h + 1}"] = Y_test_scaled[:, h, 0]
-        df[f"PM2.5_Pred_H{h + 1}"] = pred[:, h, 0]
+        df[f"PM2.5_Pred_H{h + 1}"] = pred_test_scaled[:, h, 0]
         df[f"PM10_Actual_H{h + 1}"] = Y_test_scaled[:, h, 1]
-        df[f"PM10_Pred_H{h + 1}"] = pred[:, h, 1]
+        df[f"PM10_Pred_H{h + 1}"] = pred_test_scaled[:, h, 1]
     start = (meta["test_start"] + np.arange(len(X_test)))[:, None] * H
-    df["Time"] = pd.to_datetime(meta["timestamps"][start + T + np.arange(H)])
-    df["Time"] = pd.to_datetime(df["Time"].apply(lambda x: x[0]))
+    # df["Time"] = pd.to_datetime(meta["timestamps"][start + T + np.arange(H)])
+    # df["Time"] = pd.to_datetime(df["Time"].apply(lambda x: x[0]))
+    # df.set_index("Time", inplace=True)
+    future_times = meta["timestamps"][start + T + np.arange(H)]
+    df["Time"] = pd.to_datetime(future_times[:, 0])
     df.set_index("Time", inplace=True)
     df.to_csv(RESULTS_DIR / "predictions" / f"{tag}.csv", index=True)
 
     with open(RESULTS_DIR / "metrics" / f"{tag}.json", "w") as f:
-        json.dump({"model": args.model, "station": station, "T": T, "H": H,
+        json.dump({"exp_comment": exp_comment, "model": args.model, "station": station, "T": T, "H": H,
                    "gat_layers": gat_layers, "gcn_layers": gcn_layers,
                    "lstm_layers": lstm_layers, "seed": seed, "lr": lr,
                    "best_val_rmse": best_rmse, "test": metrics}, f, indent=2)
@@ -281,22 +286,23 @@ def main():
     plot_loss_curves(hist_df, fig_dir / f"{tag}_loss.png", best_epoch=best_epoch,
                      title=f"{args.model} - {station}: training vs validation loss")
 
-    plot_test_series(Y_test_scaled, pred, fig_dir / f"{tag}_H{0}_test_series.png", times=future_times[:, 0],
-                     horizon_step=0, title=f"{args.model} - {station}: real vs predicted AQI (test set)")
+    plot_test_series(Y_test_scaled, pred_test_scaled, fig_dir / f"{tag}_H{0}_test_series.png", times=future_times[:, 0],
+                     horizon_step=0, title=f"{args.model} - {station}: real vs predicted (test set)")
 
-    plot_test_series(Y_test_scaled, pred, fig_dir / f"{tag}_H{H-1}_test_series.png", times=future_times[:, 0],
-                     horizon_step=H-1, title=f"{args.model} - {station}: real vs predicted AQI (test set)")
+    if H>1:
+        plot_test_series(Y_test_scaled, pred_test_scaled, fig_dir / f"{tag}_H{H-1}_test_series.png", times=future_times[:, 0],
+                     horizon_step=H-1, title=f"{args.model} - {station}: real vs predicted (test set)")
 
     log = CONFIG_DIR / "experiment_log.csv"
     new = not log.exists()
     with open(log, "a", newline="") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["time", "model", "station", "T", "H", "seed", "lr", "epochs_run", "dropout",
+            w.writerow(["time", "exp_comment", "model", "station", "T", "H", "lr", "epochs_run", "dropout",
                         "gat_layers", "gcn_layers", "lstm_layers",
                         "val_RMSE", "val_MAE", "val_R2", "test_RMSE", "test_MAE", "test_R2", "minutes"])
         o = metrics["overall"]
-        w.writerow([datetime.now().isoformat(timespec="seconds"), args.model, station, T, H, seed, lr,
+        w.writerow([datetime.now().isoformat(timespec="seconds"), exp_comment, args.model, station, T, H, lr,
                     len(history), dropout, gat_layers, gcn_layers, lstm_layers,
                     f"{report_val_rmse:.4f}", f"{report_val_mae:.4f}",
                     f"{report_val_r2:.4f}", f"{o['RMSE']:.4f}",
