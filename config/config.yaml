@@ -1,10 +1,10 @@
 seed: 42
 station: "vivek_vihar"           # any one from 17 stations
-input_steps: 24          # T (hours of history)
-horizon: 8      # H (hours to forecast)
+input_steps: 240          # T (hours of history)
+horizon: 24      # H (hours to forecast)
 split: {train: 0.70, val: 0.10, test: 0.20}   # chronological, by rows
 model:
-  hidden: 64
+  hidden: 128
   dropout: 0.3
 train:
   epochs: 100

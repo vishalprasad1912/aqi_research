@@ -110,8 +110,8 @@ def predict(model, X, device, bs=256):
     model.eval()
     out = []
     for i in range(0, len(X), bs):
-        # if isinstance(model, LSTMModel):
-        #     X = X.squeeze(2)
+        if isinstance(model, LSTMModel):
+            X = X.squeeze(2)
         out.append(model(X[i:i + bs].to(device)).cpu().numpy())
     return np.concatenate(out)
 
@@ -220,8 +220,8 @@ def main():
             Y_val = Y_val.squeeze(2)
         else:
             Y_val = Y_val[:, :, meta["target_idx"], :]
-        # Y_val = Y_val.reshape(-1, 2)
-        # pred = pred.reshape(-1, 2)
+        Y_val = Y_val.reshape(-1, 2)
+        pred = pred.reshape(-1, 2)
         Y_val_scaled = (Y_val.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
         pred_val_scaled = (pred * meta["y_scale"]) + meta["y_min"]
         val_metrics = compute_all(Y_val_scaled, pred_val_scaled)
@@ -245,29 +245,27 @@ def main():
         Y_test = Y_test.squeeze(2)
     else:
         Y_test = Y_test[:, :, meta["target_idx"], :]
-    # Y_test = Y_test.reshape(-1, 2)
-    # pred = pred.reshape(-1, 2)
+
+    Y_test = Y_test.reshape(-1, 2)
+    pred = pred.reshape(-1, 2)
     Y_test_scaled = (Y_test.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
     pred_test_scaled = (pred * meta["y_scale"]) + meta["y_min"]
     metrics = {"overall": compute_all(Y_test_scaled, pred_test_scaled),
-               **{f"step_{h + 1}": compute_all(Y_test_scaled[:, h, :], pred_test_scaled[:, h, :]) for h in range(H)},
-               ** {f"target_feature_{t + 1}": compute_all(Y_test_scaled[:, :, t], pred_test_scaled[:, :, t]) for t in range(Y_test_scaled.shape[2])}
+               ** {f"target_feature_{t + 1}": compute_all(Y_test_scaled[:, t], pred_test_scaled[:, t]) for t in range(Y_test_scaled.shape[1])}
                }
     print("TEST:", json.dumps(metrics["overall"], indent=2))
 
-    df = pd.DataFrame()
-    for h in range(Y_test_scaled.shape[1]):
-        df[f"PM2.5_Actual_H{h + 1}"] = Y_test_scaled[:, h, 0]
-        df[f"PM2.5_Pred_H{h + 1}"] = pred_test_scaled[:, h, 0]
-        df[f"PM10_Actual_H{h + 1}"] = Y_test_scaled[:, h, 1]
-        df[f"PM10_Pred_H{h + 1}"] = pred_test_scaled[:, h, 1]
-    start = (meta["test_start"] + np.arange(len(X_test)))[:, None] * H
-    # df["Time"] = pd.to_datetime(meta["timestamps"][start + T + np.arange(H)])
-    # df["Time"] = pd.to_datetime(df["Time"].apply(lambda x: x[0]))
-    # df.set_index("Time", inplace=True)
-    future_times = meta["timestamps"][start + T + np.arange(H)]
-    df["Time"] = pd.to_datetime(future_times[:, 0])
-    df.set_index("Time", inplace=True)
+    n = len(X_test)
+    start = (meta["test_start"] + np.arange(n))[:, None] * H
+    future_times = meta["timestamps"][start + T + np.arange(H)].reshape(-1)  # (n*H,)
+
+    df = pd.DataFrame({
+        "PM2.5_Actual": Y_test_scaled[:, 0],
+        "PM2.5_Pred": pred_test_scaled[:, 0],
+        "PM10_Actual": Y_test_scaled[:, 1],
+        "PM10_Pred": pred_test_scaled[:, 1],
+    }, index=pd.to_datetime(future_times))
+    df.index.name = "Time"
     df.to_csv(RESULTS_DIR / "predictions" / f"{tag}.csv", index=True)
 
     with open(RESULTS_DIR / "metrics" / f"{tag}.json", "w") as f:
@@ -279,19 +277,8 @@ def main():
     hist_df = pd.DataFrame(history)
     hist_df.to_csv(RESULTS_DIR / "logs" / f"{tag}_history.csv", index=False)
 
-    # plots
-    start = (meta["test_start"] + np.arange(len(X_test)))[:, None] * H
-    future_times = meta["timestamps"][start + T + np.arange(H)]
-
     plot_loss_curves(hist_df, fig_dir / f"{tag}_loss.png", best_epoch=best_epoch,
                      title=f"{args.model} - {station}: training vs validation loss")
-
-    plot_test_series(Y_test_scaled, pred_test_scaled, fig_dir / f"{tag}_H{0}_test_series.png", times=future_times[:, 0],
-                     horizon_step=0, title=f"{args.model} - {station}: real vs predicted (test set)")
-
-    if H>1:
-        plot_test_series(Y_test_scaled, pred_test_scaled, fig_dir / f"{tag}_H{H-1}_test_series.png", times=future_times[:, 0],
-                     horizon_step=H-1, title=f"{args.model} - {station}: real vs predicted (test set)")
 
     log = CONFIG_DIR / "experiment_log.csv"
     new = not log.exists()

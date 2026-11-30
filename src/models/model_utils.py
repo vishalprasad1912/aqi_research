@@ -97,12 +97,7 @@ def build_adjacency(stations_coor_df, weighting="gaussian", sigma=None, eps=0.01
         raise ValueError(f"unknown weighting: {weighting}")
 
     np.fill_diagonal(adj, 0)
-    # np.fill_diagonal(w_adj, 0)
-
-    # diagnostics worth reporting in the paper
-    # degree = (adj > 0).sum(axis=1) - 1
-    # print(f"[{weighting}] edges (excl. self-loops): {int(degree.sum())}, "
-    #       f"avg degree: {degree.mean():.1f}, isolated stations: {int((degree == 0).sum())}")
+    np.fill_diagonal(w_adj, 0)
 
     dist_plot(haversine_distance_df, "Haversine", threshold)
     dist_plot(euclidean_distance_df, "Euclidean", threshold)
