@@ -15,7 +15,7 @@ def create_time_features(df, timestamp_col='Timestamp'):
     df['month_sin'] = np.sin(2 * np.pi * df['month'] / 12)
     df['month_cos'] = np.cos(2 * np.pi * df['month'] / 12)
     # Weekend indicator
-    df['is_weekend'] = (df['dayofweek'] >= 5).astype(int)
+    # df['is_weekend'] = (df['dayofweek'] >= 5).astype(int)
     df = df.drop(columns=['hour', 'dayofweek', 'month'])
     return df
 

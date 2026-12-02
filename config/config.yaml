@@ -1,5 +1,5 @@
 seed: 42
-station: "vivek_vihar"           # any one from 17 stations
+station: "pusa"           # any one from 17 stations
 input_steps: 240          # T (hours of history)
 horizon: 24      # H (hours to forecast)
 split: {train: 0.70, val: 0.10, test: 0.20}   # chronological, by rows
@@ -15,4 +15,4 @@ train:
   lr: 0.0002
   weight_decay: 0.00001
   grad_clip: 3.0
-  num_workers: 8
+  num_workers: 4
