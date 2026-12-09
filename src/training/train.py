@@ -20,7 +20,7 @@ from src.models.baselines.lstm import LSTMModel
 from src.models.model_utils import count_parameters
 from src.utils.paths import CONFIG_DIR, MODELS_SAVED_DIR, PROCESSED_DIR, RESULTS_DIR, SPLITS_DIR
 from src.utils.seed import set_seed
-from src.visualization.model_results_test import plot_loss_curves, plot_test_series
+from src.visualization.model_results_test import plot_loss_curves
 
 MODELS = {
     "lstm": (LSTMModel, "baselines"),
@@ -39,108 +39,43 @@ def load_station_df(station):
     target_idx = station_to_idx[station]
     return ts, target_idx, all_values
 
-# def make_windows(all_values, T, H, target_idx, model_type, features_idx=[0, 1]):
-#     # Non-overlapping (rolling) window
-#     instances = ((len(all_values) - T - H) // H) + 1
-#     if model_type == "lstm":
-#         X = np.stack([all_values[i*H:i*H + T, None, target_idx] for i in range(instances)]) # (instances, T, 1, F)
-#         Y = np.stack([all_values[i*H + T:i*H + T + H, None, target_idx, features_idx] for i in range(instances)])  # (instances, H, 2)
-#     else:
-#         X = np.stack([all_values[i*H:i*H + T] for i in range(instances)]) # (instances, T, N, F)
-#         Y = np.stack([all_values[i*H + T:i*H + T + H, :, features_idx] for i in range(instances)])  # (instances, H, 2)
-#     return X, Y
-
-class WindowDataset(Dataset):
-    def __init__(self, values, starts, T, H, target_idx, is_lstm):
-        self.values = values # (43824, 17, 24)
-        self.values_tensor = torch.from_numpy(values)
-        self.starts = np.asarray(starts, dtype=np.int64)
-        self.T, self.H, self.target_idx, self.is_lstm = T, H, target_idx, is_lstm
-
-    def __len__(self):
-        return len(self.starts)
-
-    def __getitem__(self, i):
-        s = int(self.starts[i])
-        x = self.values_tensor[s:s + self.T] # (T, N, F)
-        if self.is_lstm:
-            x = x[:, self.target_idx] # (T, F) target station only
-        y = self.values_tensor[s + self.T:s + self.T + self.H, self.target_idx, :2] # (H, 2) PM2.5, PM10
-        return x, y
-
-    def targets(self): # (n, H, 2), scaled
-        idx = self.starts[:, None] + self.T + np.arange(self.H)
-        return self.values[idx, self.target_idx, :2]
-
-# def prepare(config, station, T, H, model_type):
-#     ts, target_idx, all_values = load_station_df(station)
-#     instances = ((all_values.shape[0] - T - H) // H) + 1
-#     tr_instances = int(instances * config["split"]["train"])
-#     vl_instances = int(instances * config["split"]["val"])
-#
-#     train_end = (tr_instances - 1) * H + T + H
-#     train_rows = all_values[: train_end]
-#     vmin = np.min(train_rows, axis=0)
-#     vmax = np.max(train_rows, axis=0)
-#     scale = np.where(vmax - vmin == 0, 1.0, vmax - vmin)
-#     scaled = (all_values - vmin) / scale
-#
-#     X, Y = make_windows(scaled, T, H, target_idx, model_type)
-#     sl = {
-#         "train": slice(0, tr_instances),
-#         "val": slice(tr_instances, tr_instances + vl_instances),
-#         "test": slice(tr_instances + vl_instances, instances)
-#     }
-#     SPLITS_DIR.mkdir(parents=True, exist_ok=True)
-#     with open(SPLITS_DIR / f"{station}_T{T}_H{H}.json", "w") as f:
-#         json.dump({k: [s.start, s.stop] for k, s in sl.items()}, f)
-#
-#     data = {k: (torch.from_numpy(X[s]), torch.from_numpy(Y[s])) for k, s in sl.items()}
-#     meta = dict(target_idx=target_idx, in_dim=X.shape[-1], num_nodes=X.shape[2], y_min=vmin[target_idx, [0,1]],
-#                 y_scale=scale[target_idx, [0,1]], timestamps=np.asarray(ts), test_start=sl["test"].start)
-#     return data, meta
+def make_windows(all_values, T, H, target_idx, model_type, features_idx=[0, 1]):
+    # Non-overlapping (rolling) window
+    instances = ((len(all_values) - T - H) // H) + 1
+    if model_type == "lstm":
+        X = np.stack([all_values[i*H:i*H + T, None, target_idx] for i in range(instances)]) # (instances, T, 1, F)
+        Y = np.stack([all_values[i*H + T:i*H + T + H, None, target_idx, features_idx] for i in range(instances)])  # (instances, H, 2)
+    else:
+        X = np.stack([all_values[i*H:i*H + T] for i in range(instances)]) # (instances, T, N, F)
+        Y = np.stack([all_values[i*H + T:i*H + T + H, :, features_idx] for i in range(instances)])  # (instances, H, 2)
+    return X, Y
 
 def prepare(config, station, T, H, model_type):
-    ts, target_idx, all_values = load_station_df(station) # ts -> (43824,), all_values -> (43824, 17, 24)
-    n = len(all_values) # 43824
-    tr_end = int(n * config["split"]["train"]) # 30676
-    vl_end = int(n * (config["split"]["train"] + config["split"]["val"])) # 37250
-    tc = config["train"]
-    s_tr, s_vl, s_te = H, tc.get("val_stride", 1), H
+    ts, target_idx, all_values = load_station_df(station)
+    instances = ((all_values.shape[0] - T - H) // H) + 1
+    tr_instances = int(instances * config["split"]["train"])
+    vl_instances = int(instances * config["split"]["val"])
 
-    # # standard scaling using train rows only
-    tr = all_values[:tr_end] # (30676, 17, 24)
-    # tr_mean, tr_std = tr.mean(axis=0), tr.std(axis=0) # both (17, 24)
-    # tr_std = np.where(tr_std == 0, 1.0, tr_std)
-    # scaled = ((all_values - tr_mean) / tr_std).astype(np.float32) # (43824, 17, 24)
-    vmin = np.min(tr, axis=0)
-    vmax = np.max(tr, axis=0)
+    train_end = (tr_instances - 1) * H + T + H
+    train_rows = all_values[: train_end]
+    vmin = np.min(train_rows, axis=0)
+    vmax = np.max(train_rows, axis=0)
     scale = np.where(vmax - vmin == 0, 1.0, vmax - vmin)
-    scaled = ((all_values - vmin) / scale).astype(np.float32) # (43824, 17, 24)
+    scaled = (all_values - vmin) / scale
 
-    is_lstm = model_type == "lstm"
-    def region(lo, hi, stride):
-        starts = np.arange(lo, hi - T - H + 1, stride) # series
-        if len(starts) == 0:
-            raise ValueError(f"Region [{lo},{hi}) too short for T={T}, H={H}")
-        return WindowDataset(scaled, starts, T, H, target_idx, is_lstm)
-
-    data = {"train": region(0, tr_end, s_tr), # (1279,)
-            "val":   region(tr_end, vl_end, s_vl), # (274,)
-            "test":  region(vl_end, n, s_te)} # (274,) -> if 24
-
+    X, Y = make_windows(scaled, T, H, target_idx, model_type)
+    sl = {
+        "train": slice(0, tr_instances),
+        "val": slice(tr_instances, tr_instances + vl_instances),
+        "test": slice(tr_instances + vl_instances, instances)
+    }
     SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     with open(SPLITS_DIR / f"{station}_T{T}_H{H}.json", "w") as f:
-        json.dump({"train_end_row": tr_end, "val_end_row": vl_end,
-                   "strides": [s_tr, s_vl, s_te],
-                   "n_windows": {k: len(v) for k, v in data.items()}}, f)
-    print("windows ->", {k: len(v) for k, v in data.items()})
+        json.dump({k: [s.start, s.stop] for k, s in sl.items()}, f)
 
-    meta = dict(
-        target_idx=target_idx, in_dim=scaled.shape[-1], num_nodes=scaled.shape[1],
-        y_mean=vmin[target_idx, :2], y_std=scale[target_idx, :2],
-        timestamps=np.asarray(ts), test_starts=data["test"].starts, # array
-        test_stride=s_te)
+    data = {k: (torch.from_numpy(X[s]), torch.from_numpy(Y[s])) for k, s in sl.items()}
+    meta = dict(target_idx=target_idx, in_dim=X.shape[-1], num_nodes=X.shape[2], y_min=vmin[target_idx, [0,1]],
+                y_scale=scale[target_idx, [0,1]], timestamps=np.asarray(ts), test_start=sl["test"].start)
     return data, meta
 
 # model train and eval
@@ -174,9 +109,10 @@ def run_epoch(model, loader, device, optimizer=None, grad_clip=None, target_idx=
 def predict(model, X, device, bs=256):
     model.eval()
     out = []
+    if isinstance(model, LSTMModel):
+        X = X.squeeze(2)
+
     for i in range(0, len(X), bs):
-        if isinstance(model, LSTMModel):
-            X = X.squeeze(2)
         out.append(model(X[i:i + bs].to(device)).cpu().numpy())
     return np.concatenate(out)
 
@@ -220,25 +156,26 @@ def main():
     if args.model == "gcn_lstm":
         model = cls(in_dim=meta["in_dim"], gcn_layers=gcn_layers, lstm_layers=lstm_layers, horizon=H,
                     hidden=config["model"]["hidden"], target_idx=meta["target_idx"], dropout=dropout).to(device)
-    elif args.model == "gat_lstm":
-        model = cls(in_dim=meta["in_dim"], gat_layers=gat_layers, lstm_layers=lstm_layers, horizon=H,
-                    hidden=config["model"]["hidden"], target_idx=meta["target_idx"], dropout=dropout).to(device)
-    else:
-        model = cls(in_dim=meta["in_dim"], lstm_layers=lstm_layers, horizon=H,
-                    hidden=config["model"]["hidden"], dropout=dropout).to(device)
-
-    if args.model == "gcn_lstm":
         print(
             f"{args.model} | {station} | T={T} H={H} | gcn_layers={gcn_layers} | "
             f"lstm_layers={lstm_layers} | params={count_parameters(model):,} | device={device}")
+        tag = f"{args.model}_{station}_T{T}_H{H}_gcn_l{gcn_layers}_lstm_l{lstm_layers}_s{seed}"
+
     elif args.model == "gat_lstm":
+        model = cls(in_dim=meta["in_dim"], gat_layers=gat_layers, lstm_layers=lstm_layers, horizon=H,
+                    hidden=config["model"]["hidden"], target_idx=meta["target_idx"], dropout=dropout).to(device)
         print(
             f"{args.model} | {station} | T={T} H={H} | gat_layers={gat_layers} | "
             f"lstm_layers={lstm_layers} | params={count_parameters(model):,} | device={device}")
+        tag = f"{args.model}_{station}_T{T}_H{H}_gat_l{gat_layers}_lstm_l{lstm_layers}_s{seed}"
+
     else:
+        model = cls(in_dim=meta["in_dim"], lstm_layers=lstm_layers, horizon=H,
+                    hidden=config["model"]["hidden"], dropout=dropout).to(device)
         print(
             f"{args.model} | {station} | T={T} H={H} | "
             f"lstm_layers={lstm_layers} | params={count_parameters(model):,} | device={device}")
+        tag = f"{args.model}_{station}_T{T}_H{H}_lstm_l{lstm_layers}_s{seed}"
 
     train_dl = DataLoader(
         TensorDataset(*data["train"]),
@@ -259,13 +196,6 @@ def main():
     )
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=tc["weight_decay"])
 
-    if args.model == "gcn_lstm":
-        tag = f"{args.model}_{station}_T{T}_H{H}_gcn_l{gcn_layers}_lstm_l{lstm_layers}_s{seed}"
-    elif args.model == "gat_lstm":
-        tag = f"{args.model}_{station}_T{T}_H{H}_gat_l{gat_layers}_lstm_l{lstm_layers}_s{seed}"
-    else:
-        tag = f"{args.model}_{station}_T{T}_H{H}_lstm_l{lstm_layers}_s{seed}"
-
     checkpoint_dir = MODELS_SAVED_DIR / "checkpoints"
     best_model_path = checkpoint_dir / group / f"{tag}.pt"
     fig_dir = RESULTS_DIR / "figures"
@@ -276,22 +206,23 @@ def main():
     best_rmse, history, best_epoch, t0 = float("inf"), [], 0, time.time()
     report_val_rmse, report_val_mae, report_val_r2 = 0.0, 0.0, 0.0
 
+    X_val, Y_val = data["val"]
+    if args.model == "lstm":
+        Y_val = Y_val.squeeze(2)
+    else:
+        Y_val = Y_val[:, :, meta["target_idx"], :]
+    Y_val = Y_val.reshape(-1, 2)
+    Y_val_scaled = (Y_val.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
+
     for epoch in range(1, epochs + 1):
         train_loss = run_epoch(model, train_dl, device, optimizer, tc["grad_clip"], target_idx=meta["target_idx"])
         val_loss = run_epoch(model, val_dl, device, target_idx=meta["target_idx"])
-        X_val, Y_val = data["val"]
         pred = predict(model, X_val, device)
-        if args.model == "lstm":
-            Y_val = Y_val.squeeze(2)
-        else:
-            Y_val = Y_val[:, :, meta["target_idx"], :]
-        Y_val = Y_val.reshape(-1, 2)
         pred = pred.reshape(-1, 2)
-        Y_val_scaled = (Y_val.cpu().numpy() * meta["y_scale"]) + meta["y_min"]
         pred_val_scaled = (pred * meta["y_scale"]) + meta["y_min"]
         val_metrics = compute_all(Y_val_scaled, pred_val_scaled)
-
         val_rmse, val_mae, val_r2 = val_metrics["RMSE"], val_metrics["MAE"], val_metrics["R2"]
+
         history.append({"epoch": epoch, "train_mse_scaled": train_loss, "val_mse_scaled": val_loss,
                         "val_rmse": val_rmse, "val_mae": val_mae})
         print(f"epoch {epoch:3d} | train MSE (scaled) {train_loss:.4f} | val MSE (scaled) {val_loss:.4f}"

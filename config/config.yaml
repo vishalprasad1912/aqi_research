@@ -4,15 +4,15 @@ input_steps: 240          # T (hours of history)
 horizon: 24      # H (hours to forecast)
 split: {train: 0.70, val: 0.10, test: 0.20}   # chronological, by rows
 model:
-  hidden: 128
-  dropout: 0.3
+  hidden: 128 # changed from 128
+  dropout: 0.0
 train:
-  epochs: 100
-  batch_size: 64
+  epochs: 60
+  batch_size: 128 # changed from 64
   gcn_layers: 2
   gat_layers: 2
   lstm_layers: 3
-  lr: 0.0002
+  lr: 0.0001
   weight_decay: 0.00001
   grad_clip: 3.0
-  num_workers: 4
+  num_workers: 0
