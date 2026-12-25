@@ -1,0 +1,30 @@
+{
+  "exp_comment": null,
+  "model": "lstm",
+  "station": "sri_aurobindo_marg",
+  "T": 240,
+  "H": 24,
+  "gat_layers": 0,
+  "gcn_layers": 0,
+  "lstm_layers": 3,
+  "seed": 42,
+  "lr": 0.0001,
+  "best_val_rmse": 60.30667647040026,
+  "test": {
+    "overall": {
+      "RMSE": 52.31815233857832,
+      "MAE": 32.46360005111727,
+      "R2": 0.6875448686602805
+    },
+    "target_feature_1": {
+      "RMSE": 44.676422695417386,
+      "MAE": 25.8309804085455,
+      "R2": 0.6166585854915427
+    },
+    "target_feature_2": {
+      "RMSE": 58.97792284733138,
+      "MAE": 39.096219693689044,
+      "R2": 0.6316613623339014
+    }
+  }
+}

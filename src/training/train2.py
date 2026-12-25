@@ -213,7 +213,9 @@ def main():
             batch_size=tc["batch_size"],
             shuffle=shuffle,
             num_workers=nw,
-            pin_memory=False
+            pin_memory=False,
+            persistent_workers=nw > 0,
+            prefetch_factor=2 if nw > 0 else None
         )
 
     # def make_dl(ds, shuffle):
